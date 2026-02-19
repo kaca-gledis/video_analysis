@@ -21,3 +21,19 @@
 *.exe
 *.csv
 
+# Build artifacts
+build/
+detect
+evaluate_archive
+
+# Dataset (too large for git)
+archive/
+
+# Lecture/lab zip files
+Project/
+*.zip
+
+# Generated outputs
+ours.csv
+vision_report.pdf
+

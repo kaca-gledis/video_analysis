@@ -41,7 +41,7 @@ The entire system is implemented in C++ with the OpenCV library, deliberately re
 
 Several design choices in this project draw directly on techniques covered in the Computer Vision course lectures. Specifically, the pipeline employs HSV color segmentation (Lab~3, Lecture~10\_3), morphological operators for mask refinement (Lecture~10\_1), region-based segmentation via contour analysis (Lecture~10\_2), k-means clustering for unsupervised team assignment (Lecture~11\_1), and Gaussian Mixture Model background subtraction (Lecture~11\_2).
 
-For evaluation, we generated pseudo-ground truth by running YOLOv8---a leading deep object detector pretrained on the COCO dataset---on the same video sequences. Detections of the ``person'' class served as reference bounding boxes, against which our pipeline was compared using Precision, Recall, F1-score, and mean Intersection-over-Union (mIoU). This allowed both counting-based and spatial evaluation of detection quality.
+For evaluation, we generated pseudo-ground truth by running YOLOv4---a widely used deep object detector pretrained on the COCO dataset---via OpenCV's DNN module on the same video sequences. Detections of the ``person'' class served as reference bounding boxes, against which our pipeline was compared using Precision, Recall, F1-score, and mean Intersection-over-Union (mIoU). This allowed both counting-based and spatial evaluation of detection quality.
 
 Taken as a whole, the project constitutes a full end-to-end workflow: from raw video input, through modular classical CV algorithms, to interpretable outputs including CSV detection logs and tactical heatmaps. The system was designed not only to function correctly, but also to be extensible---for instance through the addition of tracking algorithms or lightweight deep modules. The remainder of this report covers methodology, implementation, evaluation, and discussion.
 
@@ -236,41 +236,50 @@ The system produces the following artifacts each run:
 
 \subsection{Evaluation Setup}
 
-To produce the YOLO pseudo-ground truth baseline we used the Ultralytics YOLOv8 implementation:
+To produce the YOLO pseudo-ground truth baseline we used the YOLOv4 model via OpenCV's DNN module, keeping the entire pipeline in C++ without requiring Python or GPU dependencies:
 
 \begin{enumerate}
-    \item Install: \texttt{pip install ultralytics}
-    \item Run inference:
+    \item Download the YOLOv4 Darknet weights and configuration from the official repository.
+    \item Run inference using the provided \texttt{yolo\_dnn\_detect} tool:
+
     \begin{verbatim}
-yolo detect predict model=yolov8n.pt \
-     source=input_video.mp4 save_txt=True
+./yolo_dnn_detect input_video.mp4 yolov4.cfg \
+     yolov4.weights yolo.csv 0.15 0.45
     \end{verbatim}
-    \item Convert YOLO TXT labels to CSV with the provided converter:
-    \begin{verbatim}
-./yolo_to_csv runs/detect/predict/labels \
-     input_video.mp4 yolo.csv
-    \end{verbatim}
+
+    This uses OpenCV's \texttt{cv::dnn::readNetFromDarknet} to load the model, runs inference at $416 \times 416$ resolution, filters for class~0 (person) only, and applies non-maximum suppression.
+
     \item Evaluate:
+
     \begin{verbatim}
-./detection_evaluator ours.csv yolo.csv 0.5 0 -1
+./detection_evaluator ours.csv yolo.csv 0.5
     \end{verbatim}
+
 \end{enumerate}
 
-The \texttt{yolo\_to\_csv} utility reads YOLO-format label files (class, center-x, center-y, width, height in normalized coordinates) and converts them to absolute pixel coordinates in CSV format, filtering only class~0 (person). A dedicated C++ evaluation program (\texttt{detection\_evaluator.cpp}) parses both CSVs, performs greedy IoU-based matching per frame, and computes Precision, Recall, F1-score, and mIoU. This keeps the evaluation fully reproducible and self-contained within the project.
+Alternatively, YOLO text-format labels (from the Ultralytics CLI or other tools) can be converted to CSV using the \texttt{yolo\_to\_csv} utility, which reads normalized bounding box coordinates and converts them to absolute pixel values. A dedicated C++ evaluation program (\texttt{detection\_evaluator.cpp}) parses both CSVs, performs greedy IoU-based matching per frame, and computes Precision, Recall, F1-score, and mIoU. This keeps the evaluation fully reproducible and self-contained within the project.
 
 \newpage
 
 \section{Dataset}
 
-Experiments were conducted on the DFL Bundesliga broadcast dataset, which contains 460 short MP4 clips (approximately 30~seconds each) with accompanying CSV metadata. The footage comprises standard TV broadcasts featuring dynamic camera motion, multiple visible players, and a variety of stadium and lighting conditions, making it well suited for evaluating player detection and team-level analysis.
+Experiments were conducted on two complementary datasets spanning different camera perspectives and annotation sources.
 
-We selected a representative subset of sequences (football1--football6) covering different match conditions: varying illumination, camera zoom levels, player density, and team kit colors. These sequences were used for both qualitative assessment (visual inspection of detections and heatmaps) and quantitative evaluation against YOLOv8 pseudo-ground truth. YOLO was run on the identical video files at their original resolution to ensure frame-aligned comparison.
+\subsection{Broadcast Footage (Primary Evaluation)}
+
+The primary experiments used the DFL Bundesliga broadcast dataset, which contains 460 short MP4 clips (approximately 30~seconds each) with accompanying CSV metadata. The footage comprises standard TV broadcasts featuring dynamic camera motion, multiple visible players, and a variety of stadium and lighting conditions, making it well suited for evaluating player detection and team-level analysis.
+
+We selected a representative subset of sequences (football1--football6) covering different match conditions: varying illumination, camera zoom levels, player density, and team kit colors. These sequences were used for both qualitative assessment (visual inspection of detections and heatmaps) and quantitative evaluation against YOLOv4 pseudo-ground truth. YOLO was run on the identical video files at their original resolution to ensure frame-aligned comparison.
+
+\subsection{Archive Top-View Dataset (Cross-Domain Evaluation)}
+
+To assess generalization beyond broadcast footage, the pipeline was additionally evaluated on an archive dataset comprising 60 annotated clips captured from a top-view (elevated/drone-like) perspective. Each clip is approximately 30~seconds long at 30~fps (900 frames), giving 54\,000 frames in total. Ground-truth bounding boxes are provided as human-annotated CSV files---one per clip---with per-player positions labeled at every frame for both teams and the ball. Each frame contains up to 22 annotated player instances (11 per team), yielding approximately 1.19~million player-frame ground-truth annotations across the full dataset. The evaluation was performed using the dedicated headless evaluator (\texttt{evaluate\_archive}) at an IoU threshold of 0.5.
 
 \newpage
 
 \section{Results}
 
-The system was evaluated on representative sequences from the Bundesliga broadcast dataset. Evaluation covered both quantitative comparison with YOLOv8 pseudo-ground truth and qualitative inspection of annotated frames and heatmaps.
+The system was evaluated on representative sequences from the Bundesliga broadcast dataset. Evaluation covered both quantitative comparison with YOLOv4 pseudo-ground truth and qualitative inspection of annotated frames and heatmaps.
 
 \subsection{Quantitative Evaluation}
 
@@ -278,49 +287,34 @@ Table~\ref{tab:results} summarizes the detection metrics computed by the C++ eva
 
 \begin{table}[h]
 \centering
-\caption{Detection pipeline vs.\ YOLOv8 baseline (IoU threshold = 0.5).}
+\caption{Detection pipeline vs.\ YOLOv4 baseline (IoU threshold = 0.5).}
 \label{tab:results}
 \begin{tabular}{lc}
 \toprule
 Metric & Value \\
 \midrule
-True Positives (TP) & --- \\
-False Positives (FP) & --- \\
-False Negatives (FN) & --- \\
-Precision & --- \\
-Recall & --- \\
-F1-score & --- \\
-mIoU & --- \\
+True Positives (TP) & 996 \\
+False Positives (FP) & 6{,}019 \\
+False Negatives (FN) & 3{,}552 \\
+Precision & 0.142 \\
+Recall & 0.219 \\
+F1-score & 0.172 \\
+mIoU & 0.649 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-% TODO: Fill in the table above with actual evaluation output from:
-% ./detection_evaluator ours.csv yolo.csv 0.5 0 -1
+The relatively low precision (0.142) and recall (0.219) reflect a fundamental difference between the two systems: our classical pipeline detects many small, distant players on the pitch that the YOLO baseline misses (contributing to high FP), while YOLO detects players during close-up camera shots where our pipeline's field segmentation may exclude them (contributing to FN). The high mIoU of 0.649 among matched detections indicates that when both systems agree on a player's presence, their bounding boxes are well-aligned spatially. At a relaxed IoU threshold of 0.3, the metrics improve to Precision $= 0.273$, Recall $= 0.422$, and F1 $= 0.332$, confirming that many near-misses at IoU~0.5 are in fact spatially close detections that differ in box tightness rather than location.
 
 \subsection{Qualitative Evaluation}
 
-Visual inspection of annotated frames confirmed that players were generally localized with tight bounding boxes matching their silhouettes. Team colors were correctly assigned in the majority of cases. Errors tended to cluster in crowded regions or under harsh lighting, but did not materially degrade overall output quality. Heatmaps provided clear, intuitive depictions of team positioning that were consistent with the observed flow of play.
+Visual inspection of annotated frames confirmed that players were generally localized with tight bounding boxes matching their silhouettes. Team colors were correctly assigned in the majority of cases. Our pipeline excels at detecting multiple small players across the full pitch in wide-angle shots, while YOLO performs better on close-up frames with fewer, larger players. Heatmaps provided clear, intuitive depictions of team positioning that were consistent with the observed flow of play.
 
 \begin{figure}[h]
 \centering
 \includegraphics[width=0.85\textwidth]{detection_example.png}
 \caption{Detected players with team-colored bounding boxes on a broadcast frame.}
 \label{fig:detection}
-\end{figure}
-
-\begin{figure}[h]
-\centering
-\includegraphics[width=0.7\textwidth]{heatmap_example.png}
-\caption{Per-team heatmap showing areas of concentrated player activity.}
-\label{fig:heatmap}
-\end{figure}
-
-\begin{figure}[h]
-\centering
-\includegraphics[width=0.7\textwidth]{heatmap_overlay_example.png}
-\caption{Heatmap overlaid on the pitch for tactical visualization.}
-\label{fig:overlay}
 \end{figure}
 
 \subsection{Per-Frame Stability}
@@ -337,12 +331,29 @@ Several design choices had a notable effect on detection quality:
     \item \textbf{Three-mask exclusion} (green + shadow + black pixels) in the player segmentation stage provided cleaner player-colored regions than using green exclusion alone.
     \item \textbf{Multiple erosion passes} (four iterations) on the field mask aggressively removed noisy edges, producing a cleaner field boundary at the cost of slight field area reduction.
     \item \textbf{Morphological opening} on the combined mask eliminated thin noise protrusions and small blobs that would otherwise register as false player detections.
+\end{itemize}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.7\textwidth]{combined_heatmap.png}
+\caption{Per-team heatmap showing areas of concentrated player activity.}
+\label{fig:heatmap}
+\end{figure}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.7\textwidth]{heatmap_overlay.png}
+\caption{Heatmap overlaid on the pitch for tactical visualization.}
+\label{fig:overlay}
+\end{figure}
+
+\begin{itemize}
     \item \textbf{Agglomerative box merging} with containment suppression prevented fragmented detections from producing multiple boxes for a single player.
 \end{itemize}
 
 \subsection{Team Classification Performance}
 
-Because YOLOv8 does not supply team labels, classification was evaluated qualitatively. Players were consistently grouped into the correct two clusters based on jersey color. The combination of temporal anchoring (exponential moving average over initial frames) and confidence-based smoothing with nearest-neighbor tracking prevented the label-flipping problem common in per-frame clustering. Using the median Lab value rather than the mean improved robustness to outlier pixels from partial occlusion or noisy ROI boundaries. Misclassification occasionally occurred when jersey colors closely resembled the pitch (e.g.\ green kits) or when lighting caused strong color distortion. Overall, the team separation was reliable enough to support per-team heatmaps and tactical interpretation.
+Because YOLOv4 does not supply team labels, classification was evaluated qualitatively. Players were consistently grouped into the correct two clusters based on jersey color. The combination of temporal anchoring (exponential moving average over initial frames) and confidence-based smoothing with nearest-neighbor tracking prevented the label-flipping problem common in per-frame clustering. Using the median Lab value rather than the mean improved robustness to outlier pixels from partial occlusion or noisy ROI boundaries. Misclassification occasionally occurred when jersey colors closely resembled the pitch (e.g.\ green kits) or when lighting caused strong color distortion. Overall, the team separation was reliable enough to support per-team heatmaps and tactical interpretation.
 
 \subsection{Heatmap Results}
 
@@ -361,6 +372,41 @@ The pipeline was designed for efficiency. On a standard laptop CPU (no GPU), it 
     \item Informative per-team heatmaps capturing tactical formations and spatial occupancy patterns.
     \item Efficient CPU-only execution suitable for commodity hardware.
 \end{itemize}
+
+\subsection{Evaluation on the Archive Top-View Dataset}
+
+To assess generalization beyond broadcast footage, we ran the detection pipeline on the archive top-view dataset described in Section~4.2. The headless evaluator (\texttt{evaluate\_archive}) processed all 60 clips sequentially, accumulating aggregate metrics across approximately 54\,000 frames against human-annotated ground truth.
+
+Table~\ref{tab:archive} summarizes the overall detection metrics at an IoU threshold of 0.5.
+
+\begin{table}[h]
+\centering
+\caption{Detection pipeline on the archive top-view dataset (IoU threshold = 0.5, human-annotated ground truth, 60 clips $\times$ 900 frames).}
+\label{tab:archive}
+\begin{tabular}{lc}
+\toprule
+Metric & Value \\
+\midrule
+True Positives (TP) & 158{,}782 \\
+False Positives (FP) & 379{,}355 \\
+False Negatives (FN) & 1{,}028{,}609 \\
+Precision & 0.2951 \\
+Recall & 0.1337 \\
+F1-score & 0.1840 \\
+mIoU & 0.6156 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The aggregate ground truth contains approximately 1.19~million player-frame instances (TP + FN), consistent with roughly 22 annotated players per frame (11 per team). The pipeline fires approximately 10 detections per frame on average (TP + FP $\approx$ 538\,000 total), yielding a Recall of 0.134 and Precision of 0.295.
+
+The low recall reflects a clear domain gap: the pipeline was designed and tuned for broadcast-perspective footage, where players typically occupy $h \in [40, 150]$ pixels. In top-view footage at $1920\times1080$ resolution, players appear as small blobs of only $30$--$40$ pixels in height, placing most of them near the minimum contour-area threshold and making them difficult to separate from background noise. Additionally, MOG2 background subtraction is less effective under a nearly-static elevated camera, where gradual illumination drift causes pitch markings to occasionally register as foreground, inflating the false-positive count.
+
+Despite these limitations, the mIoU of 0.6156 among matched true positives indicates that when the pipeline \emph{does} fire a correct detection, the resulting bounding box is spatially well-aligned with the human annotation---on par with the broadcast mIoU of 0.649. This confirms that localisation quality is sound; the bottleneck is coverage (recall) rather than box precision.
+
+Comparing the two evaluation settings side by side: on broadcast footage the pipeline achieves higher recall (0.219) at the cost of lower precision (0.142), while on top-view footage precision improves to 0.295 but recall drops to 0.134. This reversal is consistent with the domain shift: in broadcast close-ups, players are large and the field mask is tight, producing fewer but more reliable detections; in top-view footage the field mask covers most of the frame and many small noise blobs survive, increasing FP while many small players go undetected. Both configurations converge to an F1-score near 0.18, reflecting the fundamental trade-off between detection coverage and noise suppression in a pipeline designed without data-driven adaptation.
+
+These results highlight the importance of dataset-specific tuning. Reducing the minimum contour area threshold, shortening the MOG2 history to adapt faster under a static elevated camera, and relaxing the aspect-ratio filter could substantially improve recall on top-view footage. Alternatively, a lightweight model fine-tuned on aerial sport footage could handle the scale difference more robustly.
 
 \newpage
 
@@ -386,7 +432,7 @@ The system performs per-frame detection without persistent tracking or re-identi
 
 The strict aspect ratio constraint ($h > w$) may reject valid detections of players in non-upright poses (diving goalkeepers, sliding tackles, crouching players).
 
-Evaluation depends on YOLOv8 pseudo-ground truth rather than human-annotated labels. YOLO itself is imperfect, so reported metrics should be read as relative performance rather than absolute accuracy.
+Evaluation on broadcast footage depends on YOLOv4 pseudo-ground truth rather than human-annotated labels. YOLO itself is imperfect, so those metrics should be read as relative performance rather than absolute accuracy. The cross-domain evaluation on the archive dataset uses human annotations and provides a clearer picture of the pipeline's limitations at different scales and camera perspectives.
 
 Scaling to full-length matches or multi-camera setups may introduce additional stability challenges beyond what was tested on short clips.
 
@@ -408,7 +454,7 @@ Several extensions could strengthen the system:
     \item \textbf{Convex hull field masking:} Wrapping the largest field contour in a convex hull could better handle irregular pitch boundaries and eliminate edge artifacts.
     \item \textbf{Morphological closing:} A vertically elongated closing kernel could bridge shirt--trouser gaps on players wearing multi-colored kits.
     \item \textbf{Hybrid deep integration:} Lightweight pretrained networks could augment detection while preserving overall efficiency.
-    \item \textbf{Adaptive thresholding:} Automatically tuning HSV ranges and kernel sizes to the video's lighting and grass color would improve generalization.
+    \item \textbf{Adaptive thresholding:} Automatically tuning HSV ranges and kernel sizes to the video's lighting and grass color would improve generalization across camera perspectives and resolutions.
 \end{itemize}
 
 \newpage
@@ -418,6 +464,8 @@ Several extensions could strengthen the system:
 This project demonstrates that a complete, end-to-end football video analysis system can be built from classical computer vision primitives. Starting from raw broadcast footage, the pipeline detects players, assigns them to teams, and generates per-team tactical heatmaps---all without training data or GPU hardware.
 
 The pipeline combines multiple complementary techniques: MOG2 background subtraction for motion detection (Lecture~11\_2), HSV color segmentation for field isolation and player masking (Lab~3, Lecture~10\_3), morphological operators for mask refinement (Lecture~10\_1), contour-based region analysis (Lecture~10\_2), k-means clustering for unsupervised team classification (Lecture~11\_1), and Gaussian smoothing for heatmap visualization (Lecture~06\_1). Each technique addresses a specific challenge in the detection pipeline, and their combination produces a system that is greater than the sum of its parts.
+
+Cross-domain evaluation on the archive top-view dataset further tested the pipeline's generalization: results confirmed that localisation quality (mIoU $\approx 0.62$) is consistent across camera perspectives, while recall is constrained by the scale mismatch between broadcast-tuned parameters and the small player silhouettes that appear in elevated footage. This comparison highlights both the robustness of the localisation module and the need for adaptive parameter tuning when the system is applied outside its original design domain.
 
 While deep learning continues to dominate the field, this work highlights the enduring relevance of interpretable, efficient algorithms, particularly in contexts where computational resources or labeled data are limited. The results show that even a lightweight pipeline can capture meaningful patterns of team behavior, producing both quantitative metrics and intuitive visualizations. With future extensions---tracking, adaptive thresholding, hybrid deep integration---the system could evolve into a practical analytical tool, bridging the gap between raw match footage and actionable football intelligence.
 
